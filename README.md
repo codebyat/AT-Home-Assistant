@@ -12,6 +12,26 @@
 
 ---
 
+## Screenshots & Features in Action
+
+| Modern Studio (Adult Desk UI) | Kids Storybook (Illustrated World) |
+|---|---|
+| ![Modern Studio UI](docs/preview-modern.png)<br>*Hovering dark-titanium & pearl-silver companion, StandBy clock, frosted `Talk` / `Call` / `Settings` controls.* | ![Kids Storybook UI](docs/preview-kids.png)<br>*Painted cottage & yard, seasonal outfits (Santa hat + snow), hanging wooden sign clock.* |
+
+| Autonomous Activities (Football, Fishing, Costumes) | Mini-Games (Tic-Tac-Toe + Celebrations) |
+|---|---|
+| ![Kids Football Activity](docs/preview-kids-football.png)<br>*AT lives on screen when idle — playing football, catching fish, reading, stargazing & dressing up.* | ![Tic-Tac-Toe Celebration](docs/preview-games.png)<br>*Play Tic-Tac-Toe, Connect-4, Memory Match & Simon Pulse via touch or voice with live reactions.* |
+
+| Connect-4 Mini | Dynamic Island Overlay |
+|---|---|
+| ![Connect-4 Mini](docs/preview-connect4.png)<br>*Turn-based AI board game card on the right while AT watches & responds.* | ![Modern Dynamic Island](docs/preview-island.png)<br>*Floating cyan OLED visor pill stays active on top when using YouTube Music or other apps.* |
+
+| Clock Hub (Alarms, Timers, Stopwatch, Calendar) | 6-Tab On-Device Settings & Equalizer |
+|---|---|
+| ![Clock Hub](docs/preview-clock.png)<br>*Dedicated Alarms, Timers, Stopwatch & Calendar Reminders UI.* | ![Settings & Audio Equalizer](docs/preview-settings.png)<br>*Built-in 5-band Equalizer, acoustic echo cancelling, voiceprint training, SIP & Home Assistant.* |
+
+---
+
 ## Key Features
 
 - **Dual Adaptive Themes (Settings → Screen → Theme):**

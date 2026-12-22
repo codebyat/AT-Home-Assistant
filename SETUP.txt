@@ -1,0 +1,227 @@
+================================================================================
+AT HOME ASSISTANT — COMPLETE BEGINNER INSTALLATION & SETUP GUIDE
+Bot Name: AT   |   Author: Aaryan Tyagi
+================================================================================
+
+Target Hardware & OS
+--------------------
+- Primary tested device: Amazon Echo Show 5 (2nd Gen, codename "cronos",
+  MediaTek MT8163 32-bit ARM, 1 GB RAM, 960x480 landscape screen) running
+  LineageOS 18.1 (Android 11) + MindTheGapps 11 (ARM).
+- Also works on any rooted/unlocked Android 11+ tablet or smart display in
+  landscape mode.
+- Internet access over Wi-Fi is used for Gemini Live, weather, web search,
+  calling, and smart home. Wake-word detection ("Hey AT") runs 100% offline.
+
+--------------------------------------------------------------------------------
+STAGE 0: PREPARING AN AMAZON ECHO SHOW 5 (SKIP IF ALREADY ON ANDROID 11+)
+--------------------------------------------------------------------------------
+Stock Amazon Echo Show 5 runs locked Fire OS and cannot run standard APKs.
+Before installing AT on an Echo Show 5 (2nd Gen "cronos"):
+1. Back up your stock eMMC partitions first using the mtkclient / amonet
+   unlock procedure for "cronos".
+2. Unlock bootloader & flash TWRP recovery (3.7.0) for "cronos".
+3. In TWRP, wipe System/Data/Cache and flash:
+   - LineageOS 18.1 (Android 11) build for `cronos`
+   - Optional: MindTheGapps 11 (ARM, 32-bit) if you want Play Store / YouTube Music
+4. Boot LineageOS, complete initial Wi-Fi setup, and enable:
+   Settings -> About phone -> tap "Build number" 7 times ->
+   Settings -> System -> Developer options -> enable "USB debugging".
+5. Plug a micro-USB data cable from the Echo Show 5 into your Windows PC and
+   accept "Always allow from this computer" on the Echo screen.
+
+(If you already have an Android 11+ tablet/display with USB debugging enabled,
+start directly at STAGE 1 below.)
+
+--------------------------------------------------------------------------------
+STAGE 1: EASIEST ONE-COMMAND BEGINNER SETUP (WINDOWS POWERSHELL OR CMD)
+--------------------------------------------------------------------------------
+You do NOT need any coding knowledge or AI help. Run ONE command on Windows:
+
+Step 1: Install PC tools once (open PowerShell or Command Prompt):
+  winget install Google.PlatformTools EclipseAdoptium.Temurin.17.JDK
+
+  (If building the APK from source instead of using a downloaded release APK,
+   also install Android Studio once via `winget install Google.AndroidStudio`,
+   open it once so it downloads Android SDK Platform 34, then close it.)
+
+Step 2: Run the automated installer inside this folder:
+  - In Command Prompt (CMD) OR by double-clicking:
+      setup.bat
+  - OR in PowerShell:
+      powershell -ExecutionPolicy Bypass -File .\setup.ps1
+
+  - Optional: If you downloaded a prebuilt APK (so you do NOT need JDK/SDK):
+      powershell -ExecutionPolicy Bypass -File .\setup.ps1 -ApkPath app-debug.apk
+
+The script automatically:
+  1. Checks your PC tools and connected Echo / Android device.
+  2. Builds & installs the AT app.
+  3. Grants all required Android permissions and media/overlay access.
+  4. Optionally disables lock screen & unused bloat on 1 GB Echo Show 5.
+  5. Downloads & pushes the ~40 MB offline Vosk wake-word model.
+  6. Saves your free Gemini API key (and optional Home Assistant / SIP info).
+  7. Launches AT and verifies it is running.
+
+--------------------------------------------------------------------------------
+STAGE 2: COPY-PASTE MANUAL COMMANDS (IF YOU PREFER RUNNING STEPS YOURSELF)
+--------------------------------------------------------------------------------
+Run each block in Windows PowerShell from the root of this repository folder.
+
+--- A. Build & Install APK ---
+Option 1 - Build from source (requires JDK 17 + Android SDK):
+  .\gradlew.bat testDebugUnitTest assembleDebug --console=plain
+  adb install -r app\build\outputs\apk\debug\app-debug.apk
+
+Option 2 - Install a prebuilt APK directly:
+  adb install -r path\to\app-debug.apk
+
+--- B. Grant Required Android Permissions (Copy-Paste Block) ---
+  adb shell pm grant dev.at.robot android.permission.RECORD_AUDIO
+  adb shell pm grant dev.at.robot android.permission.CAMERA
+  adb shell pm grant dev.at.robot android.permission.ACCESS_COARSE_LOCATION
+  adb shell appops set dev.at.robot SYSTEM_ALERT_WINDOW allow
+  adb shell appops set dev.at.robot WRITE_SETTINGS allow
+  adb shell appops set dev.at.robot PROJECT_MEDIA allow
+  adb shell cmd notification allow_listener dev.at.robot/dev.at.robot.MediaListener
+  adb shell dumpsys deviceidle whitelist +dev.at.robot
+
+(PROJECT_MEDIA lets AT cancel music playback out of the microphone for "Hey AT"
+detection while music plays. MediaListener lets AT control YouTube Music/Spotify.)
+
+--- C. Optional Echo Show 5 24/7 Display & 1 GB RAM Tweaks (Reversible) ---
+  adb shell locksettings set-disabled true
+  adb shell settings put system screen_off_timeout 1800000
+  adb shell pm disable-user --user 0 com.google.android.googlequicksearchbox
+  adb shell pm disable-user --user 0 com.google.android.tts
+  adb shell pm disable-user --user 0 org.lineageos.eleven
+  adb shell pm disable-user --user 0 org.lineageos.audiofx
+
+(To re-enable any disabled app later: adb shell pm enable <package-name>)
+
+--- D. Download & Push Offline Wake-Word Model (Vosk, ~40 MB) ---
+PowerShell commands to download, extract, and push automatically:
+  Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip" -OutFile "$env:TEMP\vosk.zip"
+  Expand-Archive -Path "$env:TEMP\vosk.zip" -DestinationPath "$env:TEMP\vosk" -Force
+  adb shell mkdir -p /sdcard/Android/data/dev.at.robot/files/model
+  Get-ChildItem "$env:TEMP\vosk\vosk-model-small-en-us-0.15" | ForEach-Object { adb push $_.FullName /sdcard/Android/data/dev.at.robot/files/model/ }
+
+Verify model arrived on device:
+  adb shell ls /sdcard/Android/data/dev.at.robot/files/model/am/final.mdl
+
+--- E. Add Your Free Gemini API Key ---
+1. Create a free API key at: https://aistudio.google.com/apikey
+2. Run this command (replace YOUR_KEY_HERE):
+   adb shell am start -n dev.at.robot/.MainActivity --es gemini_key "YOUR_KEY_HERE"
+   (Stored privately inside device SharedPreferences; never commit keys to git.)
+
+--- F. Restart AT & Set Default Launcher ---
+  adb shell am force-stop dev.at.robot
+  adb shell am start -n dev.at.robot/.MainActivity
+
+On the Echo Show 5 screen: press Home once and choose "AT" -> "Always".
+
+--------------------------------------------------------------------------------
+STAGE 3: FIRST-TIME IN-APP SETTINGS & FEATURES SETUP
+--------------------------------------------------------------------------------
+Tap the bottom-right Gear icon button -> tap "Settings".
+
+A. Screen Tab
+   - Theme:
+     * "Modern studio" (default): Futuristic hovering desk-buddy UI, StandBy
+       clock, calm adult assistant persona, dark studio backdrop, matching cyan
+       Dynamic Island overlay.
+     * "Kids storybook": Bright hills/cottage world, seasonal outfits, playful
+       autonomous idle activities, cartoon Dynamic Island.
+   - Auto brightness: Uses ambient light sensor to dim smoothly at night.
+
+B. Voice Tab
+   - Voice: Buddy (cute tuned), Leda, or Charon (male).
+   - Set my name: Owner display name for speaker context.
+   - Train my voice: 10 quick takes of "Hey AT" + 15s background noise calibration
+     so your own voice wakes AT cleanly.
+
+C. Chat Tab
+   - Keep listening after she replies: Follow-up window (~7.5 s) without
+     repeating "Hey AT".
+   - Reply pause timing: Quick (1.0 s), Normal (1.6 s), Patient (2.4 s).
+   - Language: Same as mine (auto English/Hindi/Hinglish), English, Hindi, or
+     Hinglish.
+   - Calendar JSON URL (optional): Google Apps Script feed (see Stage 4).
+   - Manage memories: View or delete facts saved by AT's memory extractor.
+
+D. Calls Tab (Free Unlimited Audio/Video Calling via Linphone SIP)
+   1. Install the free Linphone app on your iPhone or Android phone.
+   2. Create two free SIP accounts at https://subscribe.linphone.org
+      (one for your smart display, one for your phone).
+   3. Either tap Settings -> Calls -> "Set SIP account" & "Add contact", OR
+      push both via PowerShell/CMD:
+        adb shell am start -n dev.at.robot/.MainActivity --es set_sip "<device_sip_user>:<password>" --es add_contact "<DisplayName>:<phone_sip_user>"
+   4. Tap the bottom-left "Call" pill anytime or say:
+      "Hey AT, call <name>" / "Hey AT, video call <name>".
+
+E. Device Tab (Smart Home via Home Assistant)
+   1. Open your Home Assistant instance (`http://<your-ha-ip>:8123`).
+      - Add your smart bulbs, fans, plugs, and ACs under
+        Settings -> Devices & services -> + Add Integration (e.g. Tuya,
+        TP-Link Tapo, Xiaomi, WiZ, LG, Matter, etc.).
+      - In HA Profile (bottom-left) -> Security -> Long-Lived Access Tokens ->
+        Create Token -> copy it.
+      - If hosting HA in Windows WSL2 mirrored mode, open port 8123 once in
+        Administrator PowerShell:
+          $vmc = (Get-NetFirewallHyperVVMCreator | Where-Object { $_.FriendlyName -like '*WSL*' } | Select-Object -First 1).VMCreatorId
+          New-NetFirewallHyperVRule -Name 'HA_8123_LAN' -DisplayName 'Home Assistant LAN 8123' -Direction Inbound -VMCreatorId $vmc -Protocol TCP -LocalPorts 8123 -Action Allow
+   2. Connect HA to AT (via Settings -> Device -> "Setup Home Assistant", OR
+      via PowerShell/CMD):
+        adb shell am start -n dev.at.robot/.MainActivity --es ha_url "http://<YOUR_HA_LAN_IP>:8123" --es ha_token "<YOUR_LONG_LIVED_TOKEN>"
+   3. Tap "Test HA" in Settings -> Device to confirm device count.
+   4. Control devices in English or Hinglish:
+      "turn on bedroom fan / pankha", "turn off hall light / batti",
+      "set AC to 24", "check home devices", "good morning / good night".
+
+--------------------------------------------------------------------------------
+STAGE 4: OPTIONAL FREE GOOGLE CALENDAR WEBHOOK (NO PLAY SERVICES NEEDED)
+--------------------------------------------------------------------------------
+1. Visit https://script.google.com and deploy a small Web App script returning
+   today's and tomorrow's events as JSON:
+   {"events": [{"title": "Team Sync", "time": "2026-12-22 10:00"}]}
+2. Set access to "Anyone" (read-only URL) and paste the `/exec` URL into:
+   AT Settings -> Chat -> Calendar URL.
+
+--------------------------------------------------------------------------------
+STAGE 5: DAILY CONTROLS & UPDATING LATER
+--------------------------------------------------------------------------------
+- Wake word: Say "Hey AT" (or tap bottom-left "Talk" pill).
+- Interrupt / stop speaking: Tap anywhere on screen or say "Hey AT".
+- Physical Mute button (top of Echo Show 5): Hardware-cuts mics while keeping
+  display awake without triggering accidental sleep.
+- Mini-Games: Bottom-right Gear -> Play Games, or say "Hey AT, let's play
+  Tic-Tac-Toe / Connect Four / Memory Match / Simon Pulse".
+- Camera Vision:
+  * Live view / Rock-Paper-Scissors: "Hey AT, look at this"
+  * Crisp document reading: "Hey AT, read this page" (releases camera right after)
+- Clock Hub: Tap the top-right clock for Alarms, Timers, Stopwatch, Reminders.
+- Updating later after pulling new code:
+    .\setup.ps1 -GeminiKey ""    (or simply rebuild & `adb install -r`)
+
+--------------------------------------------------------------------------------
+STAGE 6: TROUBLESHOOTING
+--------------------------------------------------------------------------------
+- `adb devices` shows empty or `unauthorized`:
+  Replug USB cable, check Developer options -> USB debugging, and tap Allow on
+  the Echo Show 5 screen.
+- "Wake word model missing" / AT doesn't hear "Hey AT":
+  Check file exists on device:
+    adb shell ls /sdcard/Android/data/dev.at.robot/files/model/am/final.mdl
+  If missing, re-run Stage 2D.
+- "Gemini key not set" / network error:
+  Check Wi-Fi is connected in Settings -> Device -> Wi-Fi, and re-run Stage 2E.
+- Camera appears black:
+  Slide open the physical camera shutter on the top bezel of the Echo Show 5.
+- SIP calling says "Registration failed":
+  Verify Echo Wi-Fi connectivity and `@sip.linphone.org` username/password.
+- Home Assistant `Test HA` times out:
+  Make sure you used your server's LAN IP (not `localhost` or `127.0.0.1`), both
+  PC/server and Echo are on the same Wi-Fi, and TCP port `8123` is open in your
+  server/Windows firewall.
+================================================================================

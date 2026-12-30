@@ -42,9 +42,12 @@ class CallBookTest {
         assertEquals(parsed, CallBook.parseContacts(CallBook.serializeContacts(parsed)))
     }
 
-    @Test fun scalesPlaybackGainSmoothlyWithCallVolume() {
+    @Test fun scalesPlaybackGainSmoothlyWithoutClipping() {
         assertEquals(0f, CallBook.playbackGainDbForPct(20), 0.01f)
-        assertEquals(11.25f, CallBook.playbackGainDbForPct(80), 0.01f)
-        assertEquals(15f, CallBook.playbackGainDbForPct(100), 0.01f)
+        assertEquals(3.0f, CallBook.playbackGainDbForPct(80), 0.01f)
+        assertEquals(4.0f, CallBook.playbackGainDbForPct(100), 0.01f)
+        assertEquals(0, CallBook.callEnhancerMbForPct(20))
+        assertEquals(825, CallBook.callEnhancerMbForPct(80))
+        assertEquals(1100, CallBook.callEnhancerMbForPct(100))
     }
 }

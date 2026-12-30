@@ -54,6 +54,17 @@ object Sound {
 
     fun reset(c: Context) { p(c).edit().clear().apply(); apply(c) }
 
+    /* Temporary compressor-limited loudness boost during VoIP calls (zero PCM clipping); pass 0 to restore normal mix. */
+    fun setCallBoost(c: Context, mB: Int) {
+        try {
+            if (mB > 0) {
+                loud?.let { it.setTargetGain(mB); it.enabled = true }
+            } else {
+                apply(c)
+            }
+        } catch (e: Exception) { Log.w(TAG, "sound: callBoost ${e.message}") }
+    }
+
     private fun apply(c: Context) {
         val on = enabled(c)
         try {

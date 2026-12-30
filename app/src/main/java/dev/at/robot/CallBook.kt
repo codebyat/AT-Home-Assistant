@@ -45,7 +45,9 @@ object CallBook {
 
     fun callVolumePct(c: Context): Int = prefs(c).getInt("call_vol_pct", 80).coerceIn(20, 100)
     fun setCallVolumePct(c: Context, pct: Int) = prefs(c).edit().putInt("call_vol_pct", pct.coerceIn(20, 100)).apply()
-    fun playbackGainDbForPct(pct: Int): Float = ((pct.coerceIn(20, 100) - 20) / 80f * 15f).coerceIn(0f, 15f)
+    // Keep software PCM gain conservative (<= +4 dB) to avoid 16-bit clipping; boost loudness via LoudnessEnhancer compressor
+    fun playbackGainDbForPct(pct: Int): Float = ((pct.coerceIn(20, 100) - 20) / 80f * 4.0f).coerceIn(0f, 4.0f)
+    fun callEnhancerMbForPct(pct: Int): Int = ((pct.coerceIn(20, 100) - 20) / 80f * 1100f).toInt().coerceIn(0, 1100)
 
     fun callMicGainDb(c: Context): Int = prefs(c).getInt("call_mic_gain_db", 8).coerceIn(0, 18)
     fun setCallMicGainDb(c: Context, db: Int) = prefs(c).edit().putInt("call_mic_gain_db", db.coerceIn(0, 18)).apply()

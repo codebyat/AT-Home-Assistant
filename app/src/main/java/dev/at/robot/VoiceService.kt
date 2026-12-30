@@ -268,7 +268,7 @@ class VoiceService : Service() {
         val rec = Recognizer(model, RATE.toFloat(), GRAMMAR)
         rec.setWords(true)                                     // each word's times: where the wake word ended
         var bargeEvalAt = 0L; var bargeActive = false
-        var recStart = -1L
+        var recSamplesFed = 0L
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val gain = Settings.micGain(this)
         val source = when (Settings.micSource(this)) {
@@ -307,9 +307,9 @@ class VoiceService : Service() {
                 listenNow = true
             }
             // the mute button (the mics are cut in hardware) or the screen turned off: not listening at all
-            if (deaf || micPaused) {
-                if (micOn) {
-                    micOn = false; mic.stop(); rec.reset(); hits = 0; burst = false
+                    if (deaf || micPaused) {
+                        if (micOn) {
+                            micOn = false; mic.stop(); rec.reset(); hits = 0; burst = false
                     if (mode == Mode.CONVERSE) endConversation()
                     if (mode == Mode.TRAIN) cancelTraining()
                     if (mode == Mode.LISTEN) mode = Mode.WAIT
@@ -360,21 +360,19 @@ class VoiceService : Service() {
                     // a quiet room: Vosk rests (1 s of quiet after sound, then nothing fed until a sound; pre-rolls 300 ms so "Hey" isn't clipped)
                     val wasQuiet = quietChunks >= 10
                     quietChunks = if (rms < floor * 1.45f + 40f) quietChunks + 1 else 0
-                    if (quietChunks == 10) { rec.reset(); hits = 0; recStart = -1 }
+                    if (quietChunks == 10) { rec.reset(); hits = 0 }
                     var commandFrom = -1L        // the wake word ended inside a sentence: the rest of it is the request
                     if (!woke && quietChunks < 10) {
-                        if (recStart < 0) {
-                            recStart = total - n
-                            if (wasQuiet && preCount > 0) {
-                                val startIdx = (preHead - preCount + preRoll.size) % preRoll.size
-                                for (k in 0 until preCount) {
-                                    val cIdx = (startIdx + k) % preRoll.size
-                                    recStart -= CHUNK
-                                    rec.acceptWaveForm(preRoll[cIdx], CHUNK)
-                                }
+                        if (wasQuiet && preCount > 0) {
+                            val startIdx = (preHead - preCount + preRoll.size) % preRoll.size
+                            for (k in 0 until preCount) {
+                                val cIdx = (startIdx + k) % preRoll.size
+                                rec.acceptWaveForm(preRoll[cIdx], CHUNK)
+                                recSamplesFed += CHUNK
                             }
                         }
                         val final = rec.acceptWaveForm(buf, n)
+                        recSamplesFed += n
                         val json = JSONObject(if (final) rec.result else rec.partialResult)
                         val text = json.optString("text", json.optString("partial", ""))
                         if (text.isNotBlank() && text != "[unk]") { lastVoskText = text; lastVoskAt = now }
@@ -394,12 +392,16 @@ class VoiceService : Service() {
                             hits = 0
                         } else if (rawWoke) {
                             woke = true
-                            // where "...T" or "...eighty" ended: what was said after it in the same breath is kept
+                            // Measure exact tail samples still after the wake word (using cumulative recSamplesFed)
                             if (words != null) for (k in words.length() - 1 downTo 0) {
                                 val w = words.getJSONObject(k)
-                                if (w.optString("word") in WAKE_ENDS) { commandFrom = recStart + (w.optDouble("end") * RATE).toLong(); break }
+                                if (w.optString("word") in WAKE_ENDS) {
+                                    val tail = (recSamplesFed - (w.optDouble("end") * RATE).toLong()).coerceIn(0L, 4L * RATE)
+                                    commandFrom = (total - tail).coerceAtLeast(0L)
+                                    break
+                                }
                             }
-                            rec.reset(); recStart = -1
+                            rec.reset()
                             Log.i(TAG, "woke: general model ($text)" + if (commandFrom >= 0) ", ${(total - commandFrom) * 1000 / RATE} ms after it kept" else "")
                         }
                     }
@@ -590,17 +592,18 @@ class VoiceService : Service() {
         l.audio(buf, n)
         for (i in 0 until n) { cTurn.write(buf[i].toInt() and 255); cTurn.write(buf[i].toInt() shr 8 and 255) }
         if (now < cQuietUntil) { if (rms < 4000f) floor = floor * 0.85f + minOf(rms, floor * 2f) * 0.15f }     // speaker/music tail settling: adapt floor safely
-        else if (rms > maxOf(floor * 2.5f, 250f)) {
-            if (++cLoud >= 4 || cSpoke) {
-                if (!cSpoke) cFirstVoiceAt = now
+        else if (rms > maxOf(floor * 2.15f, 220f)) {
+            if (cLoud == 0 && !cSpoke) cFirstVoiceAt = now
+            cLoud++
+            if (cLoud >= 2 || cSpoke) {
                 cSpoke = true; cLastVoice = now
             }
-        } else cLoud = 0
+        } else if (cLoud > 0) cLoud--
         if (now - cLevelAt > 60) { cLevelAt = now; val lv = (rms / 3000f).coerceIn(0f, 1f); Bus.level(lv) }
-        val graceWait = if (cSpoke && cLastVoice - cFirstVoiceAt < 700L) maxOf(cSpeechWait, 2000L) else cSpeechWait
+        val graceWait = if (cSpoke && cLastVoice - cFirstVoiceAt < 700L) maxOf(cSpeechWait, 1800L) else cSpeechWait
         if (cSpoke && now - cLastVoice > graceWait) {
-            if (cLastVoice - cFirstVoiceAt < 350L) {
-                // Ignore brief transient cough/reverb bursts instead of sending an empty burst that kills follow-up
+            if (cQuietUntil > 0L && now - cQuietUntil < 1500L && cLastVoice - cFirstVoiceAt < 180L) {
+                // Ignore brief speaker-tail echo bursts right after AT spoke; keep real short user questions!
                 cSpoke = false; cLoud = 0; cFirstVoiceAt = 0L; cTurn.reset()
                 return bargeActive to bargeEvalAt
             }

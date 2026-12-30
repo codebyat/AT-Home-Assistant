@@ -51,7 +51,14 @@ class LivePlayer(private val onLevel: (Float) -> Unit, private val onStart: () -
                 val n = minOf(step, p.size - i)
                 var s = 0.0
                 for (k in i until i + n) s += p[k].toDouble() * p[k]
-                if (pitch != 1f) { shifter.process(p, i, n, shifted); track.write(shifted, 0, n) } else track.write(p, i, n)
+                if (pitch != 1f) {
+                    shifter.process(p, i, n, shifted)
+                    for (k in 0 until n) shifted[k] = (shifted[k] * VOICE_SCALE).toInt().toShort()
+                    track.write(shifted, 0, n)
+                } else {
+                    for (k in 0 until n) shifted[k] = (p[i + k] * VOICE_SCALE).toInt().toShort()
+                    track.write(shifted, 0, n)
+                }
                 written += n
                 onLevel((sqrt(s / n) / 6000.0).toFloat().coerceIn(0f, 1f))
                 i += n
@@ -61,5 +68,8 @@ class LivePlayer(private val onLevel: (Float) -> Unit, private val onStart: () -
         track.release()
     }
 
-    companion object { const val RATE = 24000 }
+    companion object {
+        const val RATE = 24000
+        private const val VOICE_SCALE = 0.68f    // (~ -3.3 dB) keeps AT's assistant voice balanced with music & VoIP calls
+    }
 }

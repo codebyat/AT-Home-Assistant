@@ -132,8 +132,8 @@ object CallManager {
             c.isAdaptiveRateControlEnabled = true
             c.isAgcEnabled = true
             c.config.setInt("sound", "noisegate", 1)
-            c.config.setFloat("sound", "ng_thres", 0.025f)
-            c.config.setFloat("sound", "ng_floorgain", 0.04f)
+            c.config.setFloat("sound", "ng_thres", 0.015f)
+            c.config.setFloat("sound", "ng_floorgain", 0.06f)
             c.micGainDb = CallBook.callMicGainDb(app).toFloat()
             c.playbackGainDb = CallBook.playbackGainDbForPct(CallBook.callVolumePct(app))
             c.mediaEncryption = MediaEncryption.SRTP
@@ -159,14 +159,15 @@ object CallManager {
             val codecs = c.audioPayloadTypes.onEach { pt ->
                 when (pt.mimeType.lowercase()) {
                     "opus" -> pt.enable(false)
-                    "g722", "pcmu", "pcma" -> pt.enable(true)
+                    "g722", "speex", "pcmu", "pcma" -> pt.enable(true)
                 }
             }.sortedBy { pt ->
                 when (pt.mimeType.lowercase()) {
                     "g722" -> 0
-                    "pcmu" -> 1
-                    "pcma" -> 2
-                    else -> 3
+                    "speex" -> 1
+                    "pcmu" -> 2
+                    "pcma" -> 3
+                    else -> 4
                 }
             }.toTypedArray()
             c.setAudioPayloadTypes(codecs)
@@ -376,6 +377,7 @@ object CallManager {
                         remoteVideoOn = false
                         onVideoStateChanged?.invoke(false, false)
                         abandonCallFocus(app)
+                        Sound.setCallBoost(app, 0)
                         VoiceService.instance?.pauseForCall(false)
                         if (!linger) activeCallActivity?.finish()
                         else main.postDelayed({ if (!inCall) activeCallActivity?.finish() }, 1200L)
@@ -445,6 +447,7 @@ object CallManager {
         return try {
             val clamped = pct.coerceIn(20, 100)
             core?.playbackGainDb = CallBook.playbackGainDbForPct(clamped)
+            Sound.setCallBoost(ctx, CallBook.callEnhancerMbForPct(clamped))
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
             val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL) else 1
@@ -765,6 +768,7 @@ object CallManager {
                 localVideoOn = false
                 remoteVideoOn = false
                 abandonCallFocus(appCtx)
+                appCtx?.let { Sound.setCallBoost(it, 0) }
                 VoiceService.instance?.pauseForCall(false)
             }
         }

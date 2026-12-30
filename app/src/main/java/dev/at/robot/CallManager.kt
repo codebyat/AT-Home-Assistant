@@ -2,6 +2,8 @@ package dev.at.robot
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -57,6 +59,7 @@ object CallManager {
 
     private var appCtx: Context? = null
     private var core: Core? = null
+    private var callFocus: AudioFocusRequest? = null
     private var ringtone: Ringtone? = null
     private val stopRingTask = Runnable { declineIncoming() }
     private val statsTask = object : Runnable {
@@ -132,7 +135,7 @@ object CallManager {
             c.config.setFloat("sound", "ng_thres", 0.025f)
             c.config.setFloat("sound", "ng_floorgain", 0.04f)
             c.micGainDb = CallBook.callMicGainDb(app).toFloat()
-            c.playbackGainDb = 2f
+            c.playbackGainDb = CallBook.playbackGainDbForPct(CallBook.callVolumePct(app))
             c.mediaEncryption = MediaEncryption.SRTP
             c.isMediaEncryptionMandatory = false
             c.ring = null
@@ -336,6 +339,7 @@ object CallManager {
                 }
                 Call.State.Connected -> {
                     stopRing()
+                    requestCallFocus(app)
                     routeSpeaker(app, core, call)
                     applyCallVolume(app)
                     syncVideoFlags(core, call)
@@ -371,6 +375,7 @@ object CallManager {
                         localVideoOn = false
                         remoteVideoOn = false
                         onVideoStateChanged?.invoke(false, false)
+                        abandonCallFocus(app)
                         VoiceService.instance?.pauseForCall(false)
                         if (!linger) activeCallActivity?.finish()
                         else main.postDelayed({ if (!inCall) activeCallActivity?.finish() }, 1200L)
@@ -381,6 +386,31 @@ object CallManager {
         }
     }
 
+    private fun requestCallFocus(ctx: Context) {
+        try {
+            if (callFocus != null) return
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                ).build()
+            callFocus = req
+            am.requestAudioFocus(req)
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonCallFocus(ctx: Context?) {
+        val req = callFocus ?: return
+        callFocus = null
+        try {
+            val am = (ctx ?: appCtx)?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            am.abandonAudioFocusRequest(req)
+        } catch (_: Exception) {}
+    }
+
     private fun routeSpeaker(ctx: Context, c: Core, call: Call) {
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -388,9 +418,13 @@ object CallManager {
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = true
             val spk = c.extendedAudioDevices.firstOrNull {
+                it.type == AudioDevice.Type.Speaker && it.driverName.equals("openSLES", true)
+            } ?: c.extendedAudioDevices.firstOrNull {
                 it.type == AudioDevice.Type.Speaker && !it.driverName.equals("AAudio", true)
             } ?: c.audioDevices.firstOrNull { it.type == AudioDevice.Type.Speaker }
             val mic = c.extendedAudioDevices.firstOrNull {
+                it.type == AudioDevice.Type.Microphone && it.driverName.equals("openSLES", true)
+            } ?: c.extendedAudioDevices.firstOrNull {
                 it.type == AudioDevice.Type.Microphone && !it.driverName.equals("AAudio", true)
             } ?: c.audioDevices.firstOrNull { it.type == AudioDevice.Type.Microphone }
             if (spk != null) {
@@ -409,10 +443,12 @@ object CallManager {
 
     fun applyCallVolume(ctx: Context, pct: Int = CallBook.callVolumePct(ctx)): Int {
         return try {
+            val clamped = pct.coerceIn(20, 100)
+            core?.playbackGainDb = CallBook.playbackGainDbForPct(clamped)
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
             val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL) else 1
-            val idx = (max * pct / 100f).roundToInt().coerceIn(min, max)
+            val idx = (max * clamped / 100f).roundToInt().coerceIn(min, max)
             am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, idx, 0)
             (idx * 100f / max).roundToInt()
         } catch (_: Exception) {
@@ -728,6 +764,7 @@ object CallManager {
                 inCall = false
                 localVideoOn = false
                 remoteVideoOn = false
+                abandonCallFocus(appCtx)
                 VoiceService.instance?.pauseForCall(false)
             }
         }

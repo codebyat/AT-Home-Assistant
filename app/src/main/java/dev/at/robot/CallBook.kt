@@ -43,8 +43,9 @@ object CallBook {
     fun autoAnswer(c: Context) = prefs(c).getBoolean("call_auto_answer", false)
     fun setAutoAnswer(c: Context, on: Boolean) = prefs(c).edit().putBoolean("call_auto_answer", on).apply()
 
-    fun callVolumePct(c: Context): Int = prefs(c).getInt("call_vol_pct", 40).coerceIn(20, 100)
+    fun callVolumePct(c: Context): Int = prefs(c).getInt("call_vol_pct", 80).coerceIn(20, 100)
     fun setCallVolumePct(c: Context, pct: Int) = prefs(c).edit().putInt("call_vol_pct", pct.coerceIn(20, 100)).apply()
+    fun playbackGainDbForPct(pct: Int): Float = ((pct.coerceIn(20, 100) - 20) / 80f * 15f).coerceIn(0f, 15f)
 
     fun callMicGainDb(c: Context): Int = prefs(c).getInt("call_mic_gain_db", 8).coerceIn(0, 18)
     fun setCallMicGainDb(c: Context, db: Int) = prefs(c).edit().putInt("call_mic_gain_db", db.coerceIn(0, 18)).apply()

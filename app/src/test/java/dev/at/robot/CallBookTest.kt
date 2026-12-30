@@ -41,4 +41,10 @@ class CallBookTest {
         assertEquals("alex_test@sip.linphone.org", parsed[0].sip)
         assertEquals(parsed, CallBook.parseContacts(CallBook.serializeContacts(parsed)))
     }
+
+    @Test fun scalesPlaybackGainSmoothlyWithCallVolume() {
+        assertEquals(0f, CallBook.playbackGainDbForPct(20), 0.01f)
+        assertEquals(11.25f, CallBook.playbackGainDbForPct(80), 0.01f)
+        assertEquals(15f, CallBook.playbackGainDbForPct(100), 0.01f)
+    }
 }

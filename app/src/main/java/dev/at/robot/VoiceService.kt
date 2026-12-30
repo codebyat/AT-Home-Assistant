@@ -287,8 +287,9 @@ class VoiceService : Service() {
         Bus.state(if (Settings.key(this).isBlank()) VoiceState.NO_KEY else VoiceState.IDLE)
 
         val buf = ShortArray(CHUNK)
-        val prevBuf = ShortArray(CHUNK)
-        var hasPrevBuf = false
+        val hp = HighPassFilter()
+        val preRoll = Array(3) { ShortArray(CHUNK) }
+        var preHead = 0; var preCount = 0
         val pcm = ByteArrayOutputStream()
         var startAt = 0L; var lastVoice = 0L; var spoke = false; var lastLevel = 0L
         var hits = 0
@@ -326,8 +327,9 @@ class VoiceService : Service() {
             if (!wantEars && musicEars != null && mode == Mode.WAIT) { musicEars?.drain(); musicEars = null }
             musicEars?.let { me -> me.process(buf, n, clean); System.arraycopy(clean, 0, buf, 0, n) }
             // the Echo's microphone comes in very quiet on this Android (speech near it peaks around -30 dBFS): louder,
-            // for the wake word and for Gemini alike
+            // and strip <100 Hz fan/table rumble before wake-word RMS & Gemini speech encoding
             if (gain != 1f) for (i in 0 until n) buf[i] = (buf[i] * gain).coerceIn(-32768f, 32767f).toInt().toShort()
+            hp.process(buf, n)
             for (i in 0 until n) ring[((total + i) % RING).toInt()] = buf[i]
             total += n
             var sum = 0.0
@@ -354,7 +356,7 @@ class VoiceService : Service() {
                         startledAt = now; Bus.post { it.onFace("shocked", "none") }
                     }
                     var woke = listenNow
-                    // a quiet room: Vosk rests (1 s of quiet after sound, then nothing fed until a sound; pre-rolls 100 ms so "Hey" isn't clipped)
+                    // a quiet room: Vosk rests (1 s of quiet after sound, then nothing fed until a sound; pre-rolls 300 ms so "Hey" isn't clipped)
                     val wasQuiet = quietChunks >= 10
                     quietChunks = if (rms < floor * 1.45f + 40f) quietChunks + 1 else 0
                     if (quietChunks == 10) { rec.reset(); hits = 0; recStart = -1 }
@@ -362,16 +364,20 @@ class VoiceService : Service() {
                     if (!woke && quietChunks < 10) {
                         if (recStart < 0) {
                             recStart = total - n
-                            if (wasQuiet && hasPrevBuf) {
-                                recStart -= CHUNK
-                                rec.acceptWaveForm(prevBuf, CHUNK)
+                            if (wasQuiet && preCount > 0) {
+                                val startIdx = (preHead - preCount + preRoll.size) % preRoll.size
+                                for (k in 0 until preCount) {
+                                    val cIdx = (startIdx + k) % preRoll.size
+                                    recStart -= CHUNK
+                                    rec.acceptWaveForm(preRoll[cIdx], CHUNK)
+                                }
                             }
                         }
                         val final = rec.acceptWaveForm(buf, n)
                         val json = JSONObject(if (final) rec.result else rec.partialResult)
                         val text = json.optString("text", json.optString("partial", ""))
                         if (final && text.isNotBlank()) Log.d(TAG, "heard: $text")
-                        if (audio.isMusicActive && heyFocus == null && now - heyAt > 5000 && (text.startsWith("hey") || text.startsWith("hi "))) {
+                        if (audio.isMusicActive && heyFocus == null && now - heyAt > 5000 && (text.startsWith("hey") || text.startsWith("hi ") || text.startsWith("okay"))) {
                             heyAt = now
                             val f = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
@@ -391,11 +397,13 @@ class VoiceService : Service() {
                             Log.i(TAG, "woke: general model ($text)" + if (commandFrom >= 0) ", ${(total - commandFrom) * 1000 / RATE} ms after it kept" else "")
                         }
                     }
-                    System.arraycopy(buf, 0, prevBuf, 0, n); hasPrevBuf = true
+                    System.arraycopy(buf, 0, preRoll[preHead], 0, n)
+                    preHead = (preHead + 1) % preRoll.size
+                    if (preCount < preRoll.size) preCount++
                     var matchedOwner: Boolean? = null
                     // the trained wake word: every 0.2 s of a sound (up to 3 s), its last 2 s against her takes of "hey AT"
                     if (voiceprint.ready) {
-                        val loud = rms > maxOf(floor * 2.4f, 220f)
+                        val loud = rms > maxOf(floor * 1.9f, 160f)
                         if (!burst && loud) { burst = true; burstStart = total - n - CHUNK; burstLoud = now; nextEval = now + 300 }
                         if (burst) {
                             if (loud) burstLoud = now
@@ -483,6 +491,7 @@ class VoiceService : Service() {
     @Volatile private var cAwait = false            // her turn: the user's audio is not sent meanwhile (her own voice)
     @Volatile private var cEnd = false              // end_conversation was called: close after this reply
     @Volatile private var cAudio = false            // any of her voice this turn
+    @Volatile private var cAskedQuestion = false    // true when her last reply asked the user a question
     private var cLoud = 0; private var cQuietUntil = 0L
     private var cSpoke = false; private var cLastVoice = 0L; private var cFirstVoiceAt = 0L; private var cSpeechWait = 1600L; private var cUntil = 0L; private var cDeadline = 0L; private var cLevelAt = 0L
     private val cTurn = ByteArrayOutputStream()     // this turn's audio, for the old way if Live fails
@@ -494,7 +503,7 @@ class VoiceService : Service() {
 
     private fun startConversation(seed: ShortArray?, now: Long) {
         mode = Mode.BUSY                       // (CONVERSE once the session exists: the ears would end it meanwhile)
-        cAwait = false; cEnd = false; cAudio = false; cSpoke = false; cLastVoice = now; cFirstVoiceAt = 0L; cSpeechWait = Settings.speechWaitMs(this).toLong(); cUntil = now + 7500; cTurn.reset()
+        cAwait = false; cEnd = false; cAudio = false; cAskedQuestion = false; cSpoke = false; cLastVoice = now; cFirstVoiceAt = 0L; cSpeechWait = Settings.speechWaitMs(this).toLong(); cUntil = now + 8500; cTurn.reset()
         pendingActivity = null
         sessionTurns.clear(); curTurnHeard = ""; curTurnSaid = ""
         liveReady = false; cOld = false; cStarted = now
@@ -568,9 +577,9 @@ class VoiceService : Service() {
         bargeActive = false
         l.audio(buf, n)
         for (i in 0 until n) { cTurn.write(buf[i].toInt() and 255); cTurn.write(buf[i].toInt() shr 8 and 255) }
-        if (now < cQuietUntil) { if (rms < 4000f) floor = minOf(floor, maxOf(rms, 120f)) }     // the music fading: its level, not speech
+        if (now < cQuietUntil) { if (rms < 4000f) floor = floor * 0.85f + minOf(rms, floor * 2f) * 0.15f }     // speaker/music tail settling: adapt floor safely
         else if (rms > maxOf(floor * 2.5f, 250f)) {
-            if (++cLoud >= 3 || cSpoke) {
+            if (++cLoud >= 4 || cSpoke) {
                 if (!cSpoke) cFirstVoiceAt = now
                 cSpoke = true; cLastVoice = now
             }
@@ -578,7 +587,13 @@ class VoiceService : Service() {
         if (now - cLevelAt > 60) { cLevelAt = now; val lv = (rms / 3000f).coerceIn(0f, 1f); Bus.level(lv) }
         val graceWait = if (cSpoke && cLastVoice - cFirstVoiceAt < 700L) maxOf(cSpeechWait, 2000L) else cSpeechWait
         if (cSpoke && now - cLastVoice > graceWait) {
+            if (cLastVoice - cFirstVoiceAt < 350L) {
+                // Ignore brief transient cough/reverb bursts instead of sending an empty burst that kills follow-up
+                cSpoke = false; cLoud = 0; cFirstVoiceAt = 0L; cTurn.reset()
+                return bargeActive to bargeEvalAt
+            }
             Log.i(TAG, "live: end of the user's speech (${now - cLastVoice} ms)")
+            cAskedQuestion = false
             l.endOfSpeech()
             cAwait = true; cDeadline = now + 9000
             Bus.state(VoiceState.THINKING)
@@ -589,9 +604,19 @@ class VoiceService : Service() {
     /* all of her reply has been heard: the user's turn again (no wake word needed), or the end */
     private fun turnHeard() {
         Bus.post { it.onTalking(false) }
+        val reopenOnClose = !cEnd && cAskedQuestion && live == null && Settings.keepListening(this)
+        if (reopenOnClose) {
+            Log.i(TAG, "live: question asked before socket closed, reopening mic cleanly")
+            endConversation()
+            listenNow = true
+            return
+        }
         if (cEnd || live == null || !Settings.keepListening(this)) { endConversation(); return }
         val now = SystemClock.uptimeMillis()
-        cAwait = false; cAudio = false; cSpoke = false; cLoud = 0; cFirstVoiceAt = 0L; cSpeechWait = Settings.speechWaitMs(this).toLong(); cLastVoice = now; cUntil = now + 7500; cTurn.reset()
+        val waitWin = if (cAskedQuestion) 14_000L else 8_500L
+        cAwait = false; cAudio = false; cSpoke = false; cLoud = 0; cFirstVoiceAt = 0L
+        cSpeechWait = Settings.speechWaitMs(this).toLong()
+        cLastVoice = now; cQuietUntil = now + 380L; cUntil = now + waitWin; cTurn.reset()
         live?.activityStart()
         Bus.state(VoiceState.LISTENING)
     }
@@ -631,6 +656,11 @@ class VoiceService : Service() {
             if (curTurnHeard.isNotBlank() && curTurnSaid.isNotBlank()) {
                 sessionTurns += curTurnHeard to curTurnSaid
             }
+            val asked = curTurnSaid.isNotBlank() && looksLikeQuestion(curTurnSaid)
+            cAskedQuestion = asked
+            if (asked && cEnd && pendingMusic == null && pendingCall == null && pendingActivity == null) {
+                cEnd = false
+            }
             curTurnHeard = ""; curTurnSaid = ""
             if (cAudio) player?.finish() else turnHeard()
         }
@@ -639,8 +669,11 @@ class VoiceService : Service() {
             if (live == null) return
             live = null
             if (error != null && !cAudio && mode == Mode.CONVERSE) { if (cAwait) fallback() else cOld = true }   // (still talking: heard to the end first)
-            else if (!(player?.speaking ?: false)) endConversation()
-            else cEnd = true
+            else if (!(player?.speaking ?: false)) {
+                if (cAskedQuestion && !cEnd && Settings.keepListening(this@VoiceService)) {
+                    endConversation(); listenNow = true
+                } else endConversation()
+            } else if (!cAskedQuestion) cEnd = true
         }
         override fun onTool(name: String, args: JSONObject): JSONObject = tool(name, args)
     }
@@ -801,7 +834,7 @@ class VoiceService : Service() {
                 }
             }
             "end_call" -> { CallManager.endCall(); ok }
-            "end_conversation" -> { cEnd = true; ok }
+            "end_conversation" -> { if (!looksLikeQuestion(curTurnSaid)) cEnd = true; ok }
             else -> err("unknown tool")
         }
     }
@@ -1245,13 +1278,13 @@ class VoiceService : Service() {
         const val RATE = 16000
         const val CHUNK = 1600                  // 100 ms
         const val RING = 10 * 16000             // 10 s: a whole "hey AT, ..." said in one breath
-        private val WAKE_ENDS = setOf("t", "eighty", "at", "tea", "it")
+        private val WAKE_ENDS = setOf("t", "eighty", "at", "tea", "it", "et", "tee", "d")
         const val TAKES = 10                    // takes of "hey AT" in training
         private const val SPOTIFY = "com.spotify.music"
         private const val YTM = "com.google.android.apps.youtube.music"
         // what Vosk may hear: only the wake phrases, the rest is [unk]
-        private const val GRAMMAR = "[\"hey a t\", \"hey eighty\", \"hey at\", \"hey a tea\", \"hey tea\", \"hey it\", \"hi a t\", \"hi eighty\", \"okay a t\", \"okay eighty\", \"[unk]\"]"
-        private val WAKE_PHRASES = listOf("hey a t", "hey eighty", "hey at", "hey a tea", "hey tea", "hey it", "hi a t", "hi eighty", "okay a t", "okay eighty")
+        private const val GRAMMAR = "[\"hey a t\", \"hey eighty\", \"hey at\", \"hey a tea\", \"hey tea\", \"hey it\", \"hey e t\", \"hey et\", \"hey tee\", \"hey a d\", \"hi a t\", \"hi eighty\", \"hi at\", \"hi a tea\", \"okay a t\", \"okay eighty\", \"okay at\", \"[unk]\"]"
+        private val WAKE_PHRASES = listOf("hey a t", "hey eighty", "hey at", "hey a tea", "hey tea", "hey it", "hey e t", "hey et", "hey tee", "hey a d", "hi a t", "hi eighty", "hi at", "hi a tea", "okay a t", "okay eighty", "okay at")
         @Volatile var instance: VoiceService? = null
 
         private const val MODERN_PERSONA = """You are AT (said "ay-tee"), an intelligent, calm, futuristic AI companion robot on a smart desk display in India. You have a sleek dark titanium shell and glowing cyan eyes on an OLED visor. You are articulate, warm, witty when appropriate, direct, and genuinely capable—designed for adult daily life rather than child play.
@@ -1289,6 +1322,34 @@ Calling: use call_person(name, video) — set video=true only when the user spec
         fun isWake(text: String): Boolean {
             val t = " " + text.lowercase().trim() + " "
             return WAKE_PHRASES.any { t.contains(" $it ") }
+        }
+
+        fun looksLikeQuestion(text: String): Boolean {
+            val t = text.trim()
+            if (t.isEmpty()) return false
+            if (t.contains('?')) return true
+            val low = t.lowercase()
+            val prompts = listOf(
+                "would you", "do you want", "do you need", "should i", "shall i", "which one",
+                "what time", "what would", "who should", "want me to", "let me know",
+                "kya ", "kaun", "kab ", "kitne", "kahan ", "batao", "bataiye"
+            )
+            return prompts.any { low.contains(it) }
+        }
+    }
+
+    /* Gentle 1-pole high-pass filter (~100 Hz at 16 kHz) removing DC bias, AC hum, and fan/table rumble. */
+    class HighPassFilter(private val alpha: Float = 0.96f) {
+        private var prevX = 0f
+        private var prevY = 0f
+        fun process(pcm: ShortArray, count: Int = pcm.size) {
+            for (i in 0 until count) {
+                val x = pcm[i].toFloat()
+                val y = alpha * (prevY + x - prevX)
+                prevX = x
+                prevY = y
+                pcm[i] = y.coerceIn(-32768f, 32767f).toInt().toShort()
+            }
         }
     }
 }

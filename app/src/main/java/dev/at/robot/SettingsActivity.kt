@@ -149,6 +149,11 @@ class SettingsActivity : Activity() {
             val v = 0.5f + it * 0.05f
             "%.2f".format(v) + when { v < 0.85f -> "  strict"; v > 1.25f -> "  easy"; else -> "" }
         }) { Settings.setSensitivity(this, 0.5f + it * 0.05f); earsChanged = true }
+        val presets = listOf(8f to "Desk (8\u00D7)", 12f to "Room (12\u00D7)", 16f to "Far-field (16\u00D7)")
+        val curGain = Settings.micGain(this)
+        choices(presets.map { it.second }, presets.indices.minByOrNull { kotlin.math.abs(presets[it].first - curGain) } ?: 0) {
+            Settings.setMic(this, null, presets[it].first); earsChanged = true; show(1)
+        }
         slider("Mic boost", 1, 16, Settings.micGain(this).toInt(), { "×$it" }) { Settings.setMic(this, null, it.toFloat()); earsChanged = true }
         toggle("Beep when she listens", Settings.chirp(this)) { Settings.setChirp(this, it) }
         row(button("Train my voice", primary = true) { finish(); VoiceService.instance?.startTraining() })
@@ -158,7 +163,7 @@ class SettingsActivity : Activity() {
     private fun chat() {
         header("Conversation")
         toggle("Keep listening after she replies", Settings.keepListening(this)) { Settings.setKeepListening(this, it) }
-        note("On: answer her without saying \"Hey A T\" again. She stops after ~7.5 s of quiet.")
+        note("On: answer her without saying \"Hey A T\" again (~8.5 s, or 14 s when she asks a question).")
         val waits = listOf(1000 to "Quick (1s)", 1600 to "Normal (1.6s)", 2400 to "Patient (2.4s)")
         val curW = Settings.speechWaitMs(this)
         choices(waits.map { it.second }, waits.indices.minByOrNull { kotlin.math.abs(waits[it].first - curW) } ?: 1) {

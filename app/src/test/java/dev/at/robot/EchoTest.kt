@@ -12,7 +12,7 @@ import kotlin.math.sqrt
  * takes out (ERLE) for a few settings, and a spoken sentence mixed into the mic at the music's loudness: how much
  * clearer it comes out. */
 class EchoTest {
-    private val dir = File("E:/at-robot/tests")
+    private val dir = if (File("tests").isDirectory) File("tests") else File("../tests")
     private fun wav(f: File): ShortArray { val b = f.readBytes(); return ShortArray((b.size - 44) / 2) { i -> ((b[44 + 2 * i].toInt() and 255) or (b[45 + 2 * i].toInt() shl 8)).toShort() } }
     private fun db(x: Double) = 10 * log10(maxOf(x, 1e-12))
     private fun save(name: String, a: FloatArray) {

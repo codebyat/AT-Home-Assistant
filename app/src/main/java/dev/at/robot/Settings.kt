@@ -56,8 +56,17 @@ object Settings {
     /* the Settings screen's own (SettingsActivity) */
     fun chirp(c: Context) = p(c).getBoolean("chirp", true)              // the beep when she starts listening
     fun setChirp(c: Context, on: Boolean) = p(c).edit().putBoolean("chirp", on).apply()
-    fun keepListening(c: Context) = p(c).getBoolean("keep_listening", true)   // after her reply, listen again (no wake word)
-    fun setKeepListening(c: Context, on: Boolean) = p(c).edit().putBoolean("keep_listening", on).apply()
+    fun followUpMode(c: Context): String {
+        val raw = p(c).getString("follow_up_mode", null)
+        if (raw == "smart" || raw == "always" || raw == "off") return raw
+        return if (p(c).getBoolean("keep_listening", true)) "smart" else "off"
+    }
+    fun setFollowUpMode(c: Context, m: String) {
+        val v = if (m == "smart" || m == "always" || m == "off") m else "smart"
+        p(c).edit().putString("follow_up_mode", v).putBoolean("keep_listening", v != "off").apply()
+    }
+    fun keepListening(c: Context) = followUpMode(c) != "off"
+    fun setKeepListening(c: Context, on: Boolean) = setFollowUpMode(c, if (on) "always" else "off")
     fun speechWaitMs(c: Context) = p(c).getInt("speech_wait_ms", 1600).coerceIn(800, 3500)
     fun setSpeechWaitMs(c: Context, ms: Int) = p(c).edit().putInt("speech_wait_ms", ms.coerceIn(800, 3500)).apply()
     fun language(c: Context) = get(c, "language", "auto")             // auto en hi hinglish

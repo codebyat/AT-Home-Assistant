@@ -329,7 +329,8 @@ class Live(
                     JSONObject().put("name", s("contact name")).put("video", JSONObject().put("type", "BOOLEAN").put("description", "true only if the user asked for a video call, false for normal audio call")), listOf("name")))
                 .put(fn("answer_call", "Answer a ringing incoming call."))
                 .put(fn("end_call", "Hang up the current audio call."))
-                .put(fn("end_conversation", "The user is done (said bye, thanks, or that is all): stop listening after this reply."))
+                .put(fn("end_conversation", "Stop listening after this reply (when user says bye/thanks, or set silent=true if audio is unrelated room chatter/TV).",
+                    JSONObject().put("silent", JSONObject().put("type", "BOOLEAN").put("description", "true if speech was background chatter or not directed to AT, so AT drops back to idle without speaking"))))
             return JSONArray().put(JSONObject().put("functionDeclarations", fns))
         }
     }

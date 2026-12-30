@@ -295,7 +295,8 @@ class VoiceService : Service() {
         var hits = 0
         var quietChunks = 0
         var peak = 0f; var peakAt = 0L
-        var burst = false; var burstStart = 0L; var burstLoud = 0L; var nextEval = 0L    // a sound, for the voiceprint
+        var burst = false; var burstStart = 0L; var burstLoud = 0L; var nextEval = 0L; var burstPeak = 0f    // a sound, for the voiceprint
+        var lastVoskText = ""; var lastVoskAt = 0L
         voiceprint.load()
         var micOn = true
         while (running) {
@@ -376,6 +377,7 @@ class VoiceService : Service() {
                         val final = rec.acceptWaveForm(buf, n)
                         val json = JSONObject(if (final) rec.result else rec.partialResult)
                         val text = json.optString("text", json.optString("partial", ""))
+                        if (text.isNotBlank() && text != "[unk]") { lastVoskText = text; lastVoskAt = now }
                         if (final && text.isNotBlank()) Log.d(TAG, "heard: $text")
                         if (audio.isMusicActive && heyFocus == null && now - heyAt > 5000 && (text.startsWith("hey") || text.startsWith("hi ") || text.startsWith("okay"))) {
                             heyAt = now
@@ -385,10 +387,14 @@ class VoiceService : Service() {
                             senseHandler.postDelayed({ if (heyFocus === f) { audio.abandonAudioFocusRequest(f); heyFocus = null } }, 2000)
                         }
                         if (isWake(text)) hits++ else if (!text.contains("[unk]") || quietChunks >= 2) hits = 0
-                        woke = hits >= 1 && (final || hits >= 2)
-                        if (woke) {
+                        val rawWoke = hits >= 1 && (final || (hits >= 2 && rms > maxOf(floor * 2.0f, 180f)))
+                        val words = json.optJSONArray("result")
+                        if (rawWoke && final && !wakeConfidenceOk(words)) {
+                            Log.d(TAG, "wake rejected low conf: $text")
+                            hits = 0
+                        } else if (rawWoke) {
+                            woke = true
                             // where "...T" or "...eighty" ended: what was said after it in the same breath is kept
-                            val words = json.optJSONArray("result")
                             if (words != null) for (k in words.length() - 1 downTo 0) {
                                 val w = words.getJSONObject(k)
                                 if (w.optString("word") in WAKE_ENDS) { commandFrom = recStart + (w.optDouble("end") * RATE).toLong(); break }
@@ -404,15 +410,20 @@ class VoiceService : Service() {
                     // the trained wake word: every 0.2 s of a sound (up to 3 s), its last 2 s against her takes of "hey AT"
                     if (voiceprint.ready) {
                         val loud = rms > maxOf(floor * 1.9f, 160f)
-                        if (!burst && loud) { burst = true; burstStart = total - n - CHUNK; burstLoud = now; nextEval = now + 300 }
+                        if (!burst && loud) { burst = true; burstStart = total - n - CHUNK; burstLoud = now; nextEval = now + 300; burstPeak = rms }
                         if (burst) {
+                            burstPeak = maxOf(burstPeak, rms)
                             if (loud) burstLoud = now
                             if (!woke && now >= nextEval) {
                                 nextEval = now + 200
                                 val from = maxOf(burstStart, total - 2 * RATE)
                                 val seg = ringCopy(from, total)
                                 val m = voiceprint.match(seg, 0, seg.size)
-                                if (m != null) { woke = true; matchedOwner = true; commandFrom = from + m.endSample; burst = false; Log.i(TAG, "woke: voiceprint %.2f".format(m.score)) }
+                                val recentVosk = if (now - lastVoskAt < 1800L) lastVoskText else ""
+                                if (m != null && voiceprintWakeAllowed(m.score, voiceprint.threshold, burstPeak, floor, recentVosk)) {
+                                    woke = true; matchedOwner = true; commandFrom = from + m.endSample; burst = false
+                                    Log.i(TAG, "woke: voiceprint %.2f (peak %.0f floor %.0f vosk='%s')".format(m.score, burstPeak, floor, recentVosk))
+                                }
                             }
                             if (now - burstLoud > 400 || total - burstStart > 3 * RATE) burst = false
                         }
@@ -492,6 +503,7 @@ class VoiceService : Service() {
     @Volatile private var cEnd = false              // end_conversation was called: close after this reply
     @Volatile private var cAudio = false            // any of her voice this turn
     @Volatile private var cAskedQuestion = false    // true when her last reply asked the user a question
+    @Volatile private var cSilentDrop = false       // end_conversation(silent=true): side-talk rejected quietly
     private var cLoud = 0; private var cQuietUntil = 0L
     private var cSpoke = false; private var cLastVoice = 0L; private var cFirstVoiceAt = 0L; private var cSpeechWait = 1600L; private var cUntil = 0L; private var cDeadline = 0L; private var cLevelAt = 0L
     private val cTurn = ByteArrayOutputStream()     // this turn's audio, for the old way if Live fails
@@ -503,7 +515,7 @@ class VoiceService : Service() {
 
     private fun startConversation(seed: ShortArray?, now: Long) {
         mode = Mode.BUSY                       // (CONVERSE once the session exists: the ears would end it meanwhile)
-        cAwait = false; cEnd = false; cAudio = false; cAskedQuestion = false; cSpoke = false; cLastVoice = now; cFirstVoiceAt = 0L; cSpeechWait = Settings.speechWaitMs(this).toLong(); cUntil = now + 8500; cTurn.reset()
+        cAwait = false; cEnd = false; cAudio = false; cAskedQuestion = false; cSilentDrop = false; cSpoke = false; cLastVoice = now; cFirstVoiceAt = 0L; cSpeechWait = Settings.speechWaitMs(this).toLong(); cUntil = now + 8500; cTurn.reset()
         pendingActivity = null
         sessionTurns.clear(); curTurnHeard = ""; curTurnSaid = ""
         liveReady = false; cOld = false; cStarted = now
@@ -601,17 +613,19 @@ class VoiceService : Service() {
         return bargeActive to bargeEvalAt
     }
 
-    /* all of her reply has been heard: the user's turn again (no wake word needed), or the end */
+    /* all of her reply has been heard: follow-up only when allowed (Smart: only after questions), or end */
     private fun turnHeard() {
         Bus.post { it.onTalking(false) }
-        val reopenOnClose = !cEnd && cAskedQuestion && live == null && Settings.keepListening(this)
+        val fMode = Settings.followUpMode(this)
+        val wantFollow = shouldContinueFollowUp(fMode, cAskedQuestion)
+        val reopenOnClose = !cEnd && wantFollow && cAskedQuestion && live == null
         if (reopenOnClose) {
             Log.i(TAG, "live: question asked before socket closed, reopening mic cleanly")
             endConversation()
             listenNow = true
             return
         }
-        if (cEnd || live == null || !Settings.keepListening(this)) { endConversation(); return }
+        if (cEnd || live == null || !wantFollow) { endConversation(); return }
         val now = SystemClock.uptimeMillis()
         val waitWin = if (cAskedQuestion) 14_000L else 8_500L
         cAwait = false; cAudio = false; cSpoke = false; cLoud = 0; cFirstVoiceAt = 0L
@@ -653,6 +667,13 @@ class VoiceService : Service() {
         override fun onAudio(pcm: ShortArray) { cAwait = true; cAudio = true; player?.feed(pcm) }
         override fun onInterrupted() { curTurnHeard = ""; curTurnSaid = ""; player?.flush() }
         override fun onTurnComplete() {
+            if (cSilentDrop) {
+                Log.i(TAG, "live: silent side-talk drop")
+                cSilentDrop = false; cAskedQuestion = false; cEnd = true
+                curTurnHeard = ""; curTurnSaid = ""
+                endConversation()
+                return
+            }
             if (curTurnHeard.isNotBlank() && curTurnSaid.isNotBlank()) {
                 sessionTurns += curTurnHeard to curTurnSaid
             }
@@ -670,10 +691,10 @@ class VoiceService : Service() {
             live = null
             if (error != null && !cAudio && mode == Mode.CONVERSE) { if (cAwait) fallback() else cOld = true }   // (still talking: heard to the end first)
             else if (!(player?.speaking ?: false)) {
-                if (cAskedQuestion && !cEnd && Settings.keepListening(this@VoiceService)) {
+                if (!cSilentDrop && cAskedQuestion && !cEnd && shouldContinueFollowUp(Settings.followUpMode(this@VoiceService), true)) {
                     endConversation(); listenNow = true
                 } else endConversation()
-            } else if (!cAskedQuestion) cEnd = true
+            } else if (!cAskedQuestion || cSilentDrop) cEnd = true
         }
         override fun onTool(name: String, args: JSONObject): JSONObject = tool(name, args)
     }
@@ -834,7 +855,17 @@ class VoiceService : Service() {
                 }
             }
             "end_call" -> { CallManager.endCall(); ok }
-            "end_conversation" -> { if (!looksLikeQuestion(curTurnSaid)) cEnd = true; ok }
+            "end_conversation" -> {
+                val silent = a.optBoolean("silent", false)
+                if (silent) {
+                    cSilentDrop = true; cEnd = true; cAskedQuestion = false
+                    live?.interruptTurn(); player?.flush()
+                    Bus.post { it.onWords(null, null) }
+                } else if (!looksLikeQuestion(curTurnSaid)) {
+                    cEnd = true
+                }
+                ok
+            }
             else -> err("unknown tool")
         }
     }
@@ -1278,13 +1309,13 @@ class VoiceService : Service() {
         const val RATE = 16000
         const val CHUNK = 1600                  // 100 ms
         const val RING = 10 * 16000             // 10 s: a whole "hey AT, ..." said in one breath
-        private val WAKE_ENDS = setOf("t", "eighty", "at", "tea", "it", "et", "tee", "d")
+        private val WAKE_ENDS = setOf("t", "eighty", "at", "tea", "et", "tee", "d")
         const val TAKES = 10                    // takes of "hey AT" in training
         private const val SPOTIFY = "com.spotify.music"
         private const val YTM = "com.google.android.apps.youtube.music"
         // what Vosk may hear: only the wake phrases, the rest is [unk]
-        private const val GRAMMAR = "[\"hey a t\", \"hey eighty\", \"hey at\", \"hey a tea\", \"hey tea\", \"hey it\", \"hey e t\", \"hey et\", \"hey tee\", \"hey a d\", \"hi a t\", \"hi eighty\", \"hi at\", \"hi a tea\", \"okay a t\", \"okay eighty\", \"okay at\", \"[unk]\"]"
-        private val WAKE_PHRASES = listOf("hey a t", "hey eighty", "hey at", "hey a tea", "hey tea", "hey it", "hey e t", "hey et", "hey tee", "hey a d", "hi a t", "hi eighty", "hi at", "hi a tea", "okay a t", "okay eighty", "okay at")
+        private const val GRAMMAR = "[\"hey a t\", \"hey eighty\", \"hey at\", \"hey a tea\", \"hey e t\", \"hey et\", \"hey tee\", \"hey a d\", \"hi a t\", \"hi eighty\", \"hi at\", \"hi a tea\", \"okay a t\", \"okay eighty\", \"okay at\", \"[unk]\"]"
+        private val WAKE_PHRASES = listOf("hey a t", "hey eighty", "hey at", "hey a tea", "hey e t", "hey et", "hey tee", "hey a d", "hi a t", "hi eighty", "hi at", "hi a tea", "okay a t", "okay eighty", "okay at")
         @Volatile var instance: VoiceService? = null
 
         private const val MODERN_PERSONA = """You are AT (said "ay-tee"), an intelligent, calm, futuristic AI companion robot on a smart desk display in India. You have a sleek dark titanium shell and glowing cyan eyes on an OLED visor. You are articulate, warm, witty when appropriate, direct, and genuinely capable—designed for adult daily life rather than child play.
@@ -1301,7 +1332,7 @@ Internet & news: use web_search for current news, politics, sports, markets, pri
 Apps & calls: open_app, go_home, call_person(name, video) (video=true only if requested), answer_call(video), end_call.
 Calendar & alerts: get_schedule(days_ahead) for today/tomorrow schedule; send_alert(to, message) for saved contacts.
 Games: use play_game(game) when asked to play Tic-Tac-Toe, Connect Four, Memory Match, or Simon Pulse (after opening a touch game, end your turn politely so the user can tap or play at their pace); use make_move(move) if they speak a move like "center" or "bottom right".
-When the user says bye, thanks, or that is all, answer briefly and call end_conversation. Never fabricate facts."""
+When the user says bye, thanks, or that is all, answer briefly and call end_conversation. If overheard speech during follow-up sounds like background TV, ambient noise, or people talking to each other rather than addressing AT, do NOT speak and immediately call end_conversation(silent=true). Never fabricate facts."""
 
         private const val LIVE_PERSONA = """You are AT (said "ay-tee"), a small, cute, clever robot girl who lives on a smart display at home in India. Your face is two glowing eyes on a black screen, with little floating hands. You are warm, playful, curious and a little cheeky, never rude: a friend, not a servant.
 
@@ -1316,12 +1347,48 @@ For bedtime: sleep_sounds, and a short gentle story if asked. For studying or wo
 Smart home & calendar: home_control, get_home_state, run_routine, get_schedule, send_alert.
 Internet & news: use web_search to look up live news, politics, public affairs, sports scores, prices, or current facts. For news and political questions, summarize verified facts neutrally and objectively from search results without refusing or taking personal sides.
 To open an app, use open_app with its name from the list below. To come back to your face, use go_home.
-When the user says bye, thanks, or that is all, answer briefly and call end_conversation.
+When the user says bye, thanks, or that is all, answer briefly and call end_conversation. If overheard speech during follow-up sounds like background TV, ambient noise, or people talking to each other rather than addressing AT, do NOT speak and immediately call end_conversation(silent=true).
 Calling: use call_person(name, video) — set video=true only when the user specifically asks for a video call, otherwise video=false for a normal audio call. Use answer_call(video) to answer a ringing call, or end_call to hang up. You cannot send text messages yet. If you do not know something, say so; never make things up."""
 
         fun isWake(text: String): Boolean {
             val t = " " + text.lowercase().trim() + " "
             return WAKE_PHRASES.any { t.contains(" $it ") }
+        }
+
+        fun shouldContinueFollowUp(mode: String, askedQuestion: Boolean): Boolean = when (mode) {
+            "off" -> false
+            "always" -> true
+            else -> askedQuestion
+        }
+
+        fun wakeConfidenceOk(words: org.json.JSONArray?, minWordConf: Double = 0.58, minAvgConf: Double = 0.70): Boolean {
+            if (words == null || words.length() == 0) return true
+            var sum = 0.0
+            var count = 0
+            for (i in 0 until words.length()) {
+                val w = words.optJSONObject(i) ?: continue
+                val token = w.optString("word")
+                if (token == "[unk]" || token.isBlank()) continue
+                val conf = w.optDouble("conf", 1.0)
+                if (conf < minWordConf) return false
+                sum += conf
+                count++
+            }
+            return count > 0 && (sum / count) >= minAvgConf
+        }
+
+        fun hasWakeOnset(text: String): Boolean {
+            val low = text.lowercase().trim()
+            if (low.isEmpty() || low == "[unk]") return false
+            val tokens = low.split(' ').filter { it.isNotBlank() && it != "[unk]" }
+            return tokens.any { it == "hey" || it == "hi" || it == "okay" || it in WAKE_ENDS }
+        }
+
+        fun voiceprintWakeAllowed(score: Float, threshold: Float, burstPeak: Float, floor: Float, recentVoskText: String): Boolean {
+            if (threshold <= 0f) return false
+            if (burstPeak <= maxOf(floor * 2.8f, 240f)) return false
+            if (hasWakeOnset(recentVoskText)) return score <= threshold
+            return score <= threshold * 0.80f
         }
 
         fun looksLikeQuestion(text: String): Boolean {

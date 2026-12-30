@@ -162,8 +162,13 @@ class SettingsActivity : Activity() {
 
     private fun chat() {
         header("Conversation")
-        toggle("Keep listening after she replies", Settings.keepListening(this)) { Settings.setKeepListening(this, it) }
-        note("On: answer her without saying \"Hey A T\" again (~8.5 s, or 14 s when she asks a question).")
+        header("Follow-up listening")
+        val fModes = listOf("smart" to "Smart (after questions)", "always" to "Always", "off" to "Off")
+        val curF = Settings.followUpMode(this)
+        choices(fModes.map { it.second }, fModes.indexOfFirst { it.first == curF }.coerceAtLeast(0)) {
+            Settings.setFollowUpMode(this, fModes[it].first)
+        }
+        note("Smart keeps the mic open (~14 s) only when she asks you a question, so casual room chatter isn't answered.")
         val waits = listOf(1000 to "Quick (1s)", 1600 to "Normal (1.6s)", 2400 to "Patient (2.4s)")
         val curW = Settings.speechWaitMs(this)
         choices(waits.map { it.second }, waits.indices.minByOrNull { kotlin.math.abs(waits[it].first - curW) } ?: 1) {
